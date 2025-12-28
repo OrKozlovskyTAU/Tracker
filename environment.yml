@@ -1,0 +1,36 @@
+name: tapnet
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - numpy>=1.25.2
+  - pillow>=9.4.0
+  - matplotlib
+  - pip:
+    # Base tapnet dependencies
+    - chex
+    - jax
+    - jaxline
+    - optax
+    - dm-haiku
+    - dm-tree
+    - typing_extensions
+    - mediapy
+    - opencv-python
+    - einshape
+    - einops
+    - ipympl
+    - tqdm
+    # PyTorch dependencies (for tapnext_inference.py)
+    # torch.vmap requires PyTorch >= 2.0
+    # Version 2.3.0 is used in tapvid3d_generation and is compatible
+    # NOTE: This installs CPU-only version by default.
+    # For CUDA support, after creating the environment, run:
+    #   pip install torch==2.3.0 torchvision==0.18.0 --extra-index-url https://download.pytorch.org/whl/cu118  # CUDA 11.8
+    #   OR
+    #   pip install torch==2.3.0 torchvision==0.18.0 --extra-index-url https://download.pytorch.org/whl/cu121  # CUDA 12.1
+    - torch>=2.0.0,<2.4.0
+    - torchvision>=0.15.0,<0.19.0

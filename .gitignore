@@ -1,0 +1,52 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*.pyo
+*$py.class
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Data directory
+data/
+assets/
+
+# Checkpoints directory
+checkpoints/
+
+# models
+*.pt
+
+# Output directory
+output/
+
+# Output files (generated files)
+output*.mp4
+output*.jpg
+*_tracking.mp4
+*_detections.jpg
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Environment files
+.env
+.venv/
+venv/
+env/
+.cursor
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
