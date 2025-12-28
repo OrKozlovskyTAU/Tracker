@@ -94,7 +94,7 @@ class Experiment(experiment.AbstractExperiment):
       mode: either 'train' (for training) or one of the recognized eval modes
         (see Experiment.evaluate).
       init_rng: jax.random.PRNGKey for random number generation.
-      config: config options.  See configs/tapnet_config.py for an example.
+      config: config options.  See tapnet/configs/tapnet_config.py for an example.
     """
 
     super().__init__(mode=mode, init_rng=init_rng)

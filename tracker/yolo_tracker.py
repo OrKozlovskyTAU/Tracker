@@ -68,6 +68,13 @@ class YOLOTracker:
         boxes_xywh = result.boxes.xywh.cpu().numpy()
         boxes_xyxy = np.array([xywh_to_xyxy(box) for box in boxes_xywh])
         
+        # If only one object detected, automatically select it
+        if len(boxes_xyxy) == 1:
+            selected_box_idx = 0
+            selected_box = boxes_xyxy[selected_box_idx]
+            print(f"Only one object detected. Automatically selected object 0 with bounding box: {selected_box}")
+            return (selected_box_idx, selected_box)
+        
         # Create visualization frame
         vis_frame = frame.copy()
         

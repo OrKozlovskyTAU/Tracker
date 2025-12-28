@@ -4,12 +4,12 @@ import cv2
 import numpy as np
 from typing import Dict, List, Optional, Tuple
 
-from sift_tracker.sift_features import SIFTFeatureExtractor
-from sift_tracker.utils import compute_homography
-from sift_tracker.yolo_tracker import YOLOTracker
+from tracker.sift_features import SIFTFeatureExtractor
+from tracker.utils import compute_homography
+from tracker.yolo_tracker import YOLOTracker
 
 
-class SIFTTracker:
+class Tracker:
     """SIFT-based point tracker with keyframe management, YOLO integration, and homography computation."""
     
     def __init__(self, min_features_threshold: int = 50, yolo_model_path: str = "yolo11n.pt"):
@@ -570,5 +570,3 @@ class SIFTTracker:
         }
 
 
-# Alias for backward compatibility
-Tracker = SIFTTracker

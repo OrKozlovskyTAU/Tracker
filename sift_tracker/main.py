@@ -17,8 +17,8 @@ _repo_root = os.path.dirname(_script_dir)
 if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
-from sift_tracker import SIFTTracker, plot_rainbow_tracks, save_tracks_video
-from sift_tracker.visualization import visualize_single_frame
+from tracker import Tracker, plot_rainbow_tracks, save_tracks_video
+from tracker.visualization import visualize_single_frame
 
 
 def parse_args():
@@ -35,8 +35,8 @@ def parse_args():
     parser.add_argument(
         '--output_path',
         type=str,
-        default='sift_tracks_output.mp4',
-        help='Output video file path (default: sift_tracks_output.mp4)'
+        default='output',
+        help='Output directory path (default: output). All outputs will be saved here.'
     )
     parser.add_argument(
         '--min_features_threshold',
@@ -136,9 +136,48 @@ def load_frame_generator(image_files: list) -> Iterator[Tuple[int, np.ndarray]]:
         yield frame_idx, img_array
 
 
+def normalize_output_path(output_path: str) -> Tuple[str, str]:
+    """Normalize output_path to be a directory and extract video filename if provided.
+    
+    If output_path is a file path (has extension), extract the directory and filename.
+    If output_path is a directory, use it as-is with default video filename.
+    
+    Args:
+        output_path: Output path (can be file or directory)
+        
+    Returns:
+        Tuple of (normalized directory path, video filename)
+    """
+    # Check if it looks like a file path (has an extension)
+    if os.path.splitext(output_path)[1] in ['.mp4', '.avi', '.mov', '.mkv']:
+        # Extract directory and filename from file path
+        output_dir = os.path.dirname(output_path)
+        video_filename = os.path.basename(output_path)
+        if not output_dir:
+            # If no directory, use current directory
+            output_dir = '.'
+    else:
+        # Treat as directory
+        output_dir = output_path
+        video_filename = 'tracks.mp4'
+    
+    # Create directory if it doesn't exist
+    os.makedirs(output_dir, exist_ok=True)
+    
+    return output_dir, video_filename
+
+
 def main():
     """Main function."""
     args = parse_args()
+    
+    # Normalize output_path to be a directory and get video filename
+    output_dir, video_filename = normalize_output_path(args.output_path)
+    print(f'Output directory: {output_dir}')
+    
+    # Create subdirectory for single frame visualizations
+    single_frames_dir = os.path.join(output_dir, 'single_frames')
+    os.makedirs(single_frames_dir, exist_ok=True)
     
     # Get image files
     print('Finding image files...')
@@ -148,16 +187,27 @@ def main():
     
     # Initialize tracker
     print(f'Initializing tracker (min_features_threshold={args.min_features_threshold})...')
-    tracker = SIFTTracker(min_features_threshold=args.min_features_threshold)
+    tracker = Tracker(min_features_threshold=args.min_features_threshold)
     
     # Initialize with first frame
+    # Pass output directory path - YOLO tracker will create detection image as {output_dir}_detections.jpg
+    # We'll move it to the correct location after initialization
     print('Initializing tracker with first frame...')
     frame_gen = load_frame_generator(image_files)
     frame_idx, first_frame = next(frame_gen)
     
-    if not tracker.initialize(first_frame, args.output_path):
+    # Create a temporary base path for the detection image
+    detection_base_path = os.path.join(output_dir, 'detections')
+    if not tracker.initialize(first_frame, detection_base_path):
         print("Initialization failed. Exiting.")
         return
+    
+    # Move detection image to correct location if it was created
+    detection_image_created = os.path.join(output_dir, 'detections_detections.jpg')
+    detection_image_final = os.path.join(output_dir, 'detections.jpg')
+    if os.path.exists(detection_image_created):
+        os.rename(detection_image_created, detection_image_final)
+        print(f'Detection image saved to: {detection_image_final}')
     
     height, width = first_frame.shape[:2]
     print(f'Frame size: {width}x{height}')
@@ -167,7 +217,7 @@ def main():
     for frame_idx, frame in tqdm(frame_gen, total=num_frames - 1, desc="Tracking frames"):
         tracker.process_frame(frame, frame_idx + 1)  # +1 because first frame is index 0
         
-        # Optionally show single frame visualization
+        # Optionally show and save single frame visualization
         if args.show_single_frame:
             state = tracker.get_current_state()
             vis_frame = visualize_single_frame(
@@ -182,6 +232,11 @@ def main():
             # Convert RGB to BGR for OpenCV display
             vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
             cv2.imshow('Tracking', vis_frame_bgr)
+            
+            # Save single frame visualization
+            single_frame_path = os.path.join(single_frames_dir, f'frame_{frame_idx + 1:06d}.jpg')
+            cv2.imwrite(single_frame_path, vis_frame_bgr)
+            
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
     
@@ -266,11 +321,15 @@ def main():
         bboxes=tracker.bboxes
     )
     
-    # Save video
-    print(f'Saving video to {args.output_path}...')
-    save_tracks_video(video_frames, args.output_path, args.fps)
+    # Save video to output directory
+    video_path = os.path.join(output_dir, video_filename)
+    print(f'Saving video to {video_path}...')
+    save_tracks_video(video_frames, video_path, args.fps)
     
     print('Done!')
+    print(f'All outputs saved to: {output_dir}')
+    if args.show_single_frame:
+        print(f'Single frame visualizations saved to: {single_frames_dir}')
 
 
 if __name__ == '__main__':
