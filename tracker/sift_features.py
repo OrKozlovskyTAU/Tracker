@@ -8,9 +8,29 @@ from typing import List, Optional, Tuple
 class SIFTFeatureExtractor:
     """SIFT feature extractor and matcher."""
     
-    def __init__(self):
-        """Initialize SIFT detector and FLANN matcher."""
-        self.sift = cv2.SIFT_create()
+    def __init__(
+        self,
+        nfeatures: int = 0,
+        contrast_threshold: float = 0.04,
+        edge_threshold: float = 10.0,
+        sigma: float = 1.6
+    ):
+        """Initialize SIFT detector and FLANN matcher.
+        
+        Args:
+            nfeatures: Maximum number of features to retain (0 = unlimited, default: 0)
+            contrast_threshold: Threshold to filter out weak features in low-contrast regions.
+                               Lower values detect more features (default: 0.04)
+            edge_threshold: Threshold to filter out edge-like features.
+                           Higher values allow more edge-like features (default: 10.0)
+            sigma: Gaussian sigma for the initial octave (default: 1.6)
+        """
+        self.sift = cv2.SIFT_create(
+            nfeatures=nfeatures,
+            contrastThreshold=contrast_threshold,
+            edgeThreshold=edge_threshold,
+            sigma=sigma
+        )
         
         # Matcher for feature matching
         FLANN_INDEX_KDTREE = 1

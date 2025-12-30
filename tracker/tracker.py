@@ -12,17 +12,34 @@ from tracker.yolo_tracker import YOLOTracker
 class Tracker:
     """SIFT-based point tracker with keyframe management, YOLO integration, and homography computation."""
     
-    def __init__(self, min_features_threshold: int = 50, yolo_model_path: str = "yolo11n.pt"):
+    def __init__(
+        self,
+        min_features_threshold: int = 50,
+        yolo_model_path: str = "yolo11n.pt",
+        sift_nfeatures: int = 0,
+        sift_contrast_threshold: float = 0.04,
+        sift_edge_threshold: float = 10.0,
+        sift_sigma: float = 1.6
+    ):
         """Initialize SIFT tracker with YOLO integration.
         
         Args:
             min_features_threshold: Minimum number of features required before creating new keyframe
             yolo_model_path: Path to YOLO model file
+            sift_nfeatures: Maximum number of SIFT features to retain (0 = unlimited, default: 0)
+            sift_contrast_threshold: SIFT contrast threshold - lower values detect more features (default: 0.04)
+            sift_edge_threshold: SIFT edge threshold - higher values allow more edge-like features (default: 10.0)
+            sift_sigma: SIFT Gaussian sigma for initial octave (default: 1.6)
         """
         self.min_features_threshold = min_features_threshold
         
-        # Initialize feature extractor
-        self.feature_extractor = SIFTFeatureExtractor()
+        # Initialize feature extractor with configurable parameters
+        self.feature_extractor = SIFTFeatureExtractor(
+            nfeatures=sift_nfeatures,
+            contrast_threshold=sift_contrast_threshold,
+            edge_threshold=sift_edge_threshold,
+            sigma=sift_sigma
+        )
         
         # Initialize YOLO tracker
         self.yolo_tracker = YOLOTracker(yolo_model_path)
@@ -49,6 +66,9 @@ class Tracker:
         self.next_global_feature_idx = 0
         self.accumulated_tracks: List[Tuple[int, int, Tuple[float, float]]] = []
         self.accumulated_validity: List[Tuple[int, int, bool]] = []
+        
+        # Store keyframe-to-reference homographies for retrieval
+        self.keyframe_to_ref_homographies: Dict[int, np.ndarray] = {}
         
         # YOLO tracking state
         self.current_bbox: Optional[np.ndarray] = None
@@ -156,6 +176,8 @@ class Tracker:
         self.feature_tracks = [[(kp.pt[0], kp.pt[1])] for kp in keypoints]
         self.feature_validity = [[True] for _ in range(num_features)]
         self.keyframe_start_frames = [0] * num_features  # All tracks start at frame 0
+        # Store the offset for mapping local feature indices to global
+        self._current_keyframe_offset = self.next_global_feature_idx
         # Initialize accumulated tracks with first frame using global feature indices
         self.accumulated_tracks = [(self.next_global_feature_idx + i, 0, (kp.pt[0], kp.pt[1])) for i, kp in enumerate(keypoints)]
         self.accumulated_validity = [(self.next_global_feature_idx + i, 0, True) for i in range(num_features)]
@@ -164,6 +186,7 @@ class Tracker:
         # Initialize homography (identity for reference frame)
         identity_homography = np.eye(3, dtype=np.float32)
         self.homographies = [identity_homography]
+        self.keyframe_to_ref_homographies[0] = identity_homography
     
     def process_frame(self, frame: np.ndarray, frame_idx: int) -> bool:
         """Process a single frame: YOLO tracking → crop → SIFT tracking.
@@ -200,16 +223,41 @@ class Tracker:
             # Invalid crop, skip SIFT tracking but keep state
             return False
         
-        # Track with SIFT
-        homography_to_keyframe = self.track_frame(cropped_frame, frame_idx)
+        # Track with SIFT (returns homography in cropped coordinates)
+        homography_to_keyframe_cropped = self.track_frame(cropped_frame, frame_idx)
         
-        if homography_to_keyframe is None:
+        if homography_to_keyframe_cropped is None:
             # If tracking fails, use previous homography
             if len(self.homographies) > 0:
                 self.homographies.append(self.homographies[-1].copy())
             else:
                 self.homographies.append(np.eye(3, dtype=np.float32))
             return True
+        
+        # Transform homography from cropped coordinates to full frame coordinates
+        # Get offsets for current frame and keyframe
+        x_offset_curr, y_offset_curr = offset
+        if self.current_keyframe_idx < len(self.bbox_offsets):
+            x_offset_kf, y_offset_kf = self.bbox_offsets[self.current_keyframe_idx]
+        else:
+            x_offset_kf, y_offset_kf = 0, 0
+        
+        # Create translation matrices
+        # T_curr: translates from cropped to full frame for current frame
+        T_curr = np.array([[1, 0, x_offset_curr],
+                          [0, 1, y_offset_curr],
+                          [0, 0, 1]], dtype=np.float32)
+        T_curr_inv = np.array([[1, 0, -x_offset_curr],
+                              [0, 1, -y_offset_curr],
+                              [0, 0, 1]], dtype=np.float32)
+        
+        # T_kf: translates from cropped to full frame for keyframe
+        T_kf = np.array([[1, 0, x_offset_kf],
+                        [0, 1, y_offset_kf],
+                        [0, 0, 1]], dtype=np.float32)
+        
+        # Transform homography: H_full = T_kf @ H_cropped @ T_curr_inv
+        homography_to_keyframe = T_kf @ homography_to_keyframe_cropped @ T_curr_inv
         
         # Compute homography to reference frame
         # If we created a new keyframe, compute its homography to reference
@@ -221,36 +269,67 @@ class Tracker:
             )
             
             if len(matches) >= 4:
-                ref_points = np.float32([
+                # Transform keypoints from cropped to full frame coordinates
+                ref_points_cropped = np.float32([
                     self.reference_keypoints[m.queryIdx].pt 
                     for m in matches
                 ]).reshape(-1, 2)
                 
-                kf_points = np.float32([
+                kf_points_cropped = np.float32([
                     self.current_keyframe_keypoints[m.trainIdx].pt 
                     for m in matches
                 ]).reshape(-1, 2)
                 
+                # Get offsets for reference frame (frame 0) and current keyframe
+                if len(self.bbox_offsets) > 0:
+                    x_offset_ref, y_offset_ref = self.bbox_offsets[0]
+                else:
+                    x_offset_ref, y_offset_ref = 0, 0
+                
+                # For a new keyframe created at frame_idx, use the current frame's offset
+                # (not the old keyframe's offset that was computed earlier)
+                if frame_idx < len(self.bbox_offsets):
+                    x_offset_kf_new, y_offset_kf_new = self.bbox_offsets[frame_idx]
+                else:
+                    x_offset_kf_new, y_offset_kf_new = x_offset_kf, y_offset_kf
+                
+                # Transform to full frame coordinates
+                ref_points = ref_points_cropped + np.array([x_offset_ref, y_offset_ref])
+                kf_points = kf_points_cropped + np.array([x_offset_kf_new, y_offset_kf_new])
+                
                 keyframe_to_ref, _ = compute_homography(kf_points, ref_points)
+                
                 if keyframe_to_ref is None:
                     keyframe_to_ref = np.eye(3, dtype=np.float32)
+                else:
+                    # Store the keyframe-to-reference homography
+                    self.keyframe_to_ref_homographies[frame_idx] = keyframe_to_ref.copy()
             else:
                 # Chain from previous keyframe (approximate)
                 prev_keyframe_idx = self.keyframes[-2] if len(self.keyframes) >= 2 else 0
-                # Use previous homography as approximation
-                if prev_keyframe_idx < len(self.homographies):
+                
+                # Use previous keyframe's stored homography if available, otherwise use frame homography
+                if prev_keyframe_idx in self.keyframe_to_ref_homographies:
+                    keyframe_to_ref = self.keyframe_to_ref_homographies[prev_keyframe_idx].copy()
+                elif prev_keyframe_idx < len(self.homographies):
                     keyframe_to_ref = self.homographies[prev_keyframe_idx].copy()
                 else:
                     keyframe_to_ref = np.eye(3, dtype=np.float32)
+                
+                # Store for this keyframe too
+                self.keyframe_to_ref_homographies[frame_idx] = keyframe_to_ref.copy()
         else:
             # Get homography from current keyframe to reference
             # For first keyframe, it's identity
             if self.current_keyframe_idx == 0:
                 keyframe_to_ref = np.eye(3, dtype=np.float32)
             else:
-                # Find the homography for the current keyframe
-                # This is approximate - in full implementation would maintain keyframe_to_ref mapping
-                keyframe_to_ref = np.eye(3, dtype=np.float32)
+                # Retrieve stored keyframe-to-reference homography
+                if self.current_keyframe_idx in self.keyframe_to_ref_homographies:
+                    keyframe_to_ref = self.keyframe_to_ref_homographies[self.current_keyframe_idx].copy()
+                else:
+                    # Fallback: use identity
+                    keyframe_to_ref = np.eye(3, dtype=np.float32)
         
         # Compute homography from current frame to reference
         # H_frame_to_ref = H_keyframe_to_ref @ H_frame_to_keyframe
@@ -369,42 +448,6 @@ class Tracker:
                 self.accumulated_tracks.append((global_feature_idx, frame_idx, (new_frame_kp.pt[0], new_frame_kp.pt[1])))
                 self.accumulated_validity.append((global_feature_idx, frame_idx, True))
         
-        # For unmatched features, try to project using homography
-        for i in range(len(self.current_keyframe_keypoints)):
-            if i not in matched_keyframe_indices:
-                # Project keyframe point to new frame
-                kp = self.current_keyframe_keypoints[i]
-                pt = np.array([kp.pt[0], kp.pt[1], 1.0])
-                projected_pt = inv_homography @ pt
-                projected_pt = projected_pt[:2] / projected_pt[2]
-                
-                # Check if projected point is within image bounds
-                if len(frame.shape) == 2:
-                    h, w = frame.shape
-                else:
-                    h, w = frame.shape[:2]
-                keyframe_offset = getattr(self, '_current_keyframe_offset', 0)
-                if 0 <= projected_pt[0] < w and 0 <= projected_pt[1] < h:
-                    if i < len(self.feature_tracks):
-                        self.feature_tracks[i].append((projected_pt[0], projected_pt[1]))
-                        self.feature_validity[i].append(True)
-                        # Also accumulate in global tracks
-                        global_feature_idx = keyframe_offset + i
-                        self.accumulated_tracks.append((global_feature_idx, frame_idx, (projected_pt[0], projected_pt[1])))
-                        self.accumulated_validity.append((global_feature_idx, frame_idx, True))
-                else:
-                    if i < len(self.feature_tracks):
-                        # Extend track with last known position or mark as invalid
-                        if len(self.feature_tracks[i]) > 0:
-                            last_pt = self.feature_tracks[i][-1]
-                        else:
-                            last_pt = (0.0, 0.0)
-                        self.feature_tracks[i].append(last_pt)
-                        self.feature_validity[i].append(False)
-                        # Also accumulate in global tracks
-                        global_feature_idx = keyframe_offset + i
-                        self.accumulated_tracks.append((global_feature_idx, frame_idx, last_pt))
-                        self.accumulated_validity.append((global_feature_idx, frame_idx, False))
         
         # Check if we need to create a new keyframe
         num_valid_features = sum(mask)
@@ -429,8 +472,10 @@ class Tracker:
         """
         frame_idx = self.current_frame_idx
         
-        # Get current frame tracks
+        # Get current keyframe's global feature index range
+        keyframe_offset = getattr(self, '_current_keyframe_offset', 0)
         num_features = len(self.feature_tracks)
+        
         if num_features == 0:
             return {
                 'frame_idx': frame_idx,
@@ -440,14 +485,45 @@ class Tracker:
                 'valid_features': np.zeros(0, dtype=bool)
             }
         
-        # Extract tracks for current frame
+        # Extract tracks for current frame from accumulated_tracks
+        # This preserves all tracking history across keyframes
         tracks = np.zeros((num_features, 2), dtype=np.float32)
         valid_features = np.zeros(num_features, dtype=bool)
         
-        for i in range(num_features):
-            if frame_idx < len(self.feature_tracks[i]):
-                tracks[i] = self.feature_tracks[i][frame_idx]
-                valid_features[i] = self.feature_validity[i][frame_idx] if frame_idx < len(self.feature_validity[i]) else False
+        # Build a dictionary from accumulated_tracks for fast lookup
+        # Key: (global_feature_idx, frame_idx), Value: (point, is_valid)
+        track_dict = {}
+        for global_feature_idx, f_idx, point in self.accumulated_tracks:
+            track_dict[(global_feature_idx, f_idx)] = point
+        
+        validity_dict = {}
+        for global_feature_idx, f_idx, is_valid in self.accumulated_validity:
+            validity_dict[(global_feature_idx, f_idx)] = is_valid
+        
+        # Extract tracks for current keyframe's features at current frame
+        for local_idx in range(num_features):
+            global_feature_idx = keyframe_offset + local_idx
+            key = (global_feature_idx, frame_idx)
+            
+            if key in track_dict:
+                tracks[local_idx] = track_dict[key]
+                valid_features[local_idx] = validity_dict.get(key, False)
+            else:
+                # Track not found for this frame, mark as invalid
+                valid_features[local_idx] = False
+        
+        # Transform coordinates from cropped space to original space
+        # bbox_offsets is indexed sequentially (0, 1, 2, ...) but frame_idx might not match
+        # Use the last available offset if frame_idx is out of bounds
+        if len(self.bbox_offsets) > 0:
+            if frame_idx < len(self.bbox_offsets):
+                x_offset, y_offset = self.bbox_offsets[frame_idx]
+                offset_index = frame_idx
+            else:
+                # Use the last available offset (most recent frame's offset)
+                x_offset, y_offset = self.bbox_offsets[-1]
+            tracks[:, 0] += x_offset
+            tracks[:, 1] += y_offset
         
         num_keypoints = valid_features.sum()
         

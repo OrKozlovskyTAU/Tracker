@@ -18,7 +18,7 @@ if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
 from tracker import Tracker, plot_rainbow_tracks, save_tracks_video
-from tracker.visualization import visualize_single_frame
+from tracker.visualization import visualize_single_frame, visualize_bbox_projection
 
 
 def parse_args():
@@ -33,16 +33,40 @@ def parse_args():
         help='Directory containing input images'
     )
     parser.add_argument(
-        '--output_path',
+        '--output_dir',
         type=str,
-        default='sift_tracks_output.mp4',
-        help='Output video file path (default: sift_tracks_output.mp4)'
+        default='output',
+        help='Output directory for all results (default: output)'
     )
     parser.add_argument(
         '--min_features_threshold',
         type=int,
         default=30,
-        help='Minimum number of features before creating new keyframe (default: 50)'
+        help='Minimum number of features before creating new keyframe (default: 30)'
+    )
+    parser.add_argument(
+        '--sift_nfeatures',
+        type=int,
+        default=0,
+        help='Maximum number of SIFT features to retain (0 = unlimited, default: 0)'
+    )
+    parser.add_argument(
+        '--sift_contrast_threshold',
+        type=float,
+        default=0.04,
+        help='SIFT contrast threshold - lower values detect more features (default: 0.04, try 0.02 for more)'
+    )
+    parser.add_argument(
+        '--sift_edge_threshold',
+        type=float,
+        default=10.0,
+        help='SIFT edge threshold - higher values allow more edge-like features (default: 10.0, try 15.0 for more)'
+    )
+    parser.add_argument(
+        '--sift_sigma',
+        type=float,
+        default=1.6,
+        help='SIFT Gaussian sigma for initial octave (default: 1.6)'
     )
     parser.add_argument(
         '--fps',
@@ -75,9 +99,24 @@ def parse_args():
         help='Maximum number of frames to process (None = all, default: None)'
     )
     parser.add_argument(
-        '--show_single_frame',
+        '--show_single_frame_vis',
         action='store_true',
-        help='Show single frame visualization during processing (requires display)'
+        help='Show single frame visualization during processing (requires DISPLAY)'
+    )
+    parser.add_argument(
+        '--save_single_frame_vis',
+        action='store_true',
+        help='Save single frame visualizations to output directory'
+    )
+    parser.add_argument(
+        '--save_tracks_vis',
+        action='store_true',
+        help='Save rainbow tracks visualization video to output directory'
+    )
+    parser.add_argument(
+        '--save_bbox_projection_vis',
+        action='store_true',
+        help='Save bounding box projection visualization video (projects first frame bbox to all frames using homographies)'
     )
     return parser.parse_args()
 
@@ -140,6 +179,10 @@ def main():
     """Main function."""
     args = parse_args()
     
+    # Create output directory
+    os.makedirs(args.output_dir, exist_ok=True)
+    print(f'Output directory: {args.output_dir}')
+    
     # Get image files
     print('Finding image files...')
     image_files = get_image_files(args.input_dir, args.max_frames)
@@ -148,27 +191,75 @@ def main():
     
     # Initialize tracker
     print(f'Initializing tracker (min_features_threshold={args.min_features_threshold})...')
-    tracker = Tracker(min_features_threshold=args.min_features_threshold)
+    print(f'SIFT parameters: nfeatures={args.sift_nfeatures}, contrast_threshold={args.sift_contrast_threshold}, '
+          f'edge_threshold={args.sift_edge_threshold}, sigma={args.sift_sigma}')
+    tracker = Tracker(
+        min_features_threshold=args.min_features_threshold,
+        sift_nfeatures=args.sift_nfeatures,
+        sift_contrast_threshold=args.sift_contrast_threshold,
+        sift_edge_threshold=args.sift_edge_threshold,
+        sift_sigma=args.sift_sigma
+    )
     
     # Initialize with first frame
     print('Initializing tracker with first frame...')
     frame_gen = load_frame_generator(image_files)
     frame_idx, first_frame = next(frame_gen)
     
-    if not tracker.initialize(first_frame, args.output_path):
+    # Path for detection image (used by tracker.initialize)
+    detection_image_path = os.path.join(args.output_dir, 'detections.jpg')
+    if not tracker.initialize(first_frame, detection_image_path):
         print("Initialization failed. Exiting.")
         return
     
     height, width = first_frame.shape[:2]
     print(f'Frame size: {width}x{height}')
     
+    # Check if DISPLAY is available for showing frames
+    display_available = bool(os.environ.get('DISPLAY', '').strip())
+    show_frames = args.show_single_frame_vis and display_available
+    if args.show_single_frame_vis and not display_available:
+        print('Warning: --show_single_frame_vis specified but DISPLAY not available. Skipping display.')
+    
+    # Create subdirectory for saving single frame visualizations
+    if args.save_single_frame_vis:
+        frames_subdir = os.path.join(args.output_dir, 'frames')
+        os.makedirs(frames_subdir, exist_ok=True)
+        print(f'Saving single frame visualizations to {frames_subdir}...')
+    
+    # Visualize and save frame 0 (initialization frame)
+    if show_frames or args.save_single_frame_vis:
+        state = tracker.get_current_state()
+        vis_frame = visualize_single_frame(
+            first_frame,
+            state['tracks'],
+            state['valid_features'],
+            state['frame_idx'],
+            state['keyframe_idx'],
+            state['num_keypoints'],
+            point_size=args.point_size
+        )
+        
+        # Show frame if DISPLAY is available
+        if show_frames:
+            vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+            cv2.imshow('Tracking', vis_frame_bgr)
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                return
+        
+        # Save frame 0
+        if args.save_single_frame_vis:
+            frame_filename = os.path.join(frames_subdir, f'frame_{state["frame_idx"]:05d}.png')
+            vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+            cv2.imwrite(frame_filename, vis_frame_bgr)
+    
     # Process remaining frames frame-by-frame
     print('Processing frames...')
     for frame_idx, frame in tqdm(frame_gen, total=num_frames - 1, desc="Tracking frames"):
-        tracker.process_frame(frame, frame_idx + 1)  # +1 because first frame is index 0
+        tracker.process_frame(frame, frame_idx)  # frame_idx is already correct (1, 2, 3, ...)
         
-        # Optionally show single frame visualization
-        if args.show_single_frame:
+        # Show or save single frame visualization
+        if show_frames or args.save_single_frame_vis:
             state = tracker.get_current_state()
             vis_frame = visualize_single_frame(
                 frame,
@@ -179,13 +270,24 @@ def main():
                 state['num_keypoints'],
                 point_size=args.point_size
             )
-            # Convert RGB to BGR for OpenCV display
-            vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
-            cv2.imshow('Tracking', vis_frame_bgr)
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
+            
+            # Show frame if DISPLAY is available
+            if show_frames:
+                # Convert RGB to BGR for OpenCV display
+                vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+                cv2.imshow('Tracking', vis_frame_bgr)
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+            
+            # Save frame to subdirectory
+            if args.save_single_frame_vis:
+                frame_filename = os.path.join(frames_subdir, f'frame_{state["frame_idx"]:05d}.png')
+                # Convert RGB to BGR for OpenCV save
+                vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+                cv2.imwrite(frame_filename, vis_frame_bgr)
     
-    if args.show_single_frame:
+    # Clean up display windows
+    if show_frames:
         cv2.destroyAllWindows()
     
     # Collect all frames for final visualization
@@ -253,22 +355,134 @@ def main():
     else:
         print('WARNING: No valid features found! Tracks may not be visible.')
     
-    # Visualize tracks with bounding boxes
-    print('Visualizing rainbow tracks with bounding boxes...')
+    # Visualize tracks with bounding boxes (if requested)
+    if args.save_tracks_vis:
+        print('Visualizing rainbow tracks with bounding boxes...')
+        
+        # Compute frame info for info panel
+        frame_indices = np.arange(num_frames)
+        
+        # Compute keyframe index for each frame (most recent keyframe <= frame_idx)
+        keyframe_indices = np.zeros(num_frames, dtype=int)
+        if tracker.keyframes:
+            for frame_idx in range(num_frames):
+                # Find the most recent keyframe that is <= frame_idx
+                # Since keyframes are sorted, we can iterate backwards
+                for kf_idx in reversed(tracker.keyframes):
+                    if kf_idx <= frame_idx:
+                        keyframe_indices[frame_idx] = kf_idx
+                        break
+        
+        # Compute number of keypoints per frame
+        num_keypoints_per_frame = valid_features.sum(axis=0)
+        
+        video_frames = plot_rainbow_tracks(
+            frames,
+            tracks_original,
+            valid_features,
+            point_size=args.point_size,
+            linewidth=args.linewidth,
+            tail_length=args.tail_length,
+            bboxes=tracker.bboxes,
+            frame_indices=frame_indices,
+            keyframe_indices=keyframe_indices,
+            num_keypoints_per_frame=num_keypoints_per_frame
+        )
+        
+        # Save video
+        video_output_path = os.path.join(args.output_dir, 'tracks.mp4')
+        print(f'Saving video to {video_output_path}...')
+        save_tracks_video(video_frames, video_output_path, args.fps)
     
-    video_frames = plot_rainbow_tracks(
-        frames,
-        tracks_original,
-        valid_features,
-        point_size=args.point_size,
-        linewidth=args.linewidth,
-        tail_length=args.tail_length,
-        bboxes=tracker.bboxes
-    )
+    # Create bbox projection visualization if requested
+    if args.save_bbox_projection_vis:
+        print('Creating bounding box projection visualization...')
+        
+        # Check that we have the required data
+        if len(tracker.bboxes) == 0:
+            print('Warning: No bounding boxes available. Skipping bbox projection visualization.')
+        elif len(tracker.homographies) == 0:
+            print('Warning: No homographies available. Skipping bbox projection visualization.')
+        else:
+            # Get first frame's bbox
+            first_bbox = tracker.bboxes[0]
+            
+            # Validate bbox
+            if first_bbox is None or len(first_bbox) < 4:
+                print('Warning: Invalid first frame bbox. Skipping bbox projection visualization.')
+            else:
+                # Ensure homographies list matches number of frames
+                # Pad with identity matrices if needed, or truncate if too many
+                num_frames_processed = len(tracker.homographies)
+                valid_homographies = []
+                
+                for i in range(num_frames):
+                    if i < num_frames_processed:
+                        h = tracker.homographies[i]
+                        if h is None or not isinstance(h, np.ndarray) or h.shape != (3, 3):
+                            # Use identity as fallback
+                            print(f'Warning: Invalid homography at frame {i}, using identity matrix.')
+                            valid_homographies.append(np.eye(3, dtype=np.float32))
+                        else:
+                            valid_homographies.append(h.astype(np.float32))
+                    else:
+                        # No homography for this frame, use identity
+                        valid_homographies.append(np.eye(3, dtype=np.float32))
+                
+                # Create visualization
+                bbox_projection_frames = visualize_bbox_projection(
+                    frames,
+                    first_bbox,
+                    valid_homographies,
+                    tracker.bbox_offsets if hasattr(tracker, 'bbox_offsets') and len(tracker.bbox_offsets) > 0 else None
+                )
+                
+                # Save video
+                bbox_projection_path = os.path.join(args.output_dir, 'bbox_projection.mp4')
+                print(f'Saving bbox projection video to {bbox_projection_path}...')
+                save_tracks_video(bbox_projection_frames, bbox_projection_path, args.fps)
+                print(f'Created bbox projection video with {len(bbox_projection_frames)} frames')
     
-    # Save video
-    print(f'Saving video to {args.output_path}...')
-    save_tracks_video(video_frames, args.output_path, args.fps)
+    # Create video from single frame visualizations if they were saved
+    if args.save_single_frame_vis:
+        print('Creating video from single frame visualizations...')
+        frames_subdir = os.path.join(args.output_dir, 'frames')
+        
+        # Find all frame image files
+        frame_files = glob.glob(os.path.join(frames_subdir, 'frame_*.png'))
+        if frame_files:
+            # Sort by frame number (extract number from filename)
+            def get_frame_number(filename):
+                basename = os.path.basename(filename)
+                # Extract number from 'frame_XXXXX.png'
+                try:
+                    return int(basename.split('_')[1].split('.')[0])
+                except (IndexError, ValueError):
+                    return 0
+            
+            frame_files.sort(key=get_frame_number)
+            
+            # Load all frames
+            vis_frames = []
+            for frame_file in frame_files:
+                img = cv2.imread(frame_file)
+                if img is not None:
+                    # Convert BGR to RGB for consistency
+                    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                    vis_frames.append(img_rgb)
+            
+            if vis_frames:
+                vis_frames_array = np.array(vis_frames, dtype=np.uint8)
+                
+                # Save video
+                single_frame_video_path = os.path.join(args.output_dir, 'frames.mp4')
+                print(f'Saving single frame visualization video to {single_frame_video_path}...')
+                save_tracks_video(vis_frames_array, single_frame_video_path, args.fps)
+                print(f'Created video with {len(vis_frames)} frames')
+            else:
+                print('Warning: No valid frame images found to create video')
+        else:
+            print('Warning: No frame image files found in frames directory')
     
     print('Done!')
 
