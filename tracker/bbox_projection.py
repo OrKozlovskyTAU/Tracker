@@ -21,7 +21,6 @@ if _repo_root not in sys.path:
 from tracker.sift_features import SIFTFeatureExtractor
 from tracker.utils import compute_homography, compute_affine, filter_keypoints_by_bbox, project_bbox_corners
 from tracker.yolo_tracker import YOLOTracker, xywh_to_xyxy
-from tracker.visualization import draw_info_panel, draw_bbox, create_sidebyside_visualization
 from tracker.keyframes import Keyframe, try_match_to_keyframe
 
 
@@ -112,17 +111,6 @@ def parse_args():
         type=int,
         default=30,
         help='Minimum number of inliers required for successful match (default: 10)'
-    )
-    parser.add_argument(
-        '--fps',
-        type=float,
-        default=10.0,
-        help='Frames per second for output video (default: 10.0)'
-    )
-    parser.add_argument(
-        '--no_video',
-        action='store_true',
-        help='Disable video creation from projected images (default: video is created)'
     )
     return parser.parse_args()
 
@@ -411,113 +399,13 @@ def main():
             keyframes.append(new_keyframe)
             print(f'Created new keyframe at frame {frame_idx} (total keyframes: {len(keyframes)})')
         
-        # Determine which keypoints to use for visualization
-        # If we matched to first frame, use first_keypoints
-        # If we matched to another keyframe, use that keyframe's keypoints
-        if used_keyframe_idx == 0:
-            vis_keyframe_keypoints = first_keypoints
-            vis_keyframe_frame = first_frame
-            vis_keyframe_bbox = first_bbox
-        else:
-            # Find the keyframe that was used
-            used_keyframe = next(kf for kf in keyframes if kf.frame_idx == used_keyframe_idx)
-            vis_keyframe_keypoints = used_keyframe.keypoints
-            # Load the keyframe frame for visualization
-            vis_keyframe_frame = load_image(image_files[used_keyframe_idx])
-            vis_keyframe_bbox = used_keyframe.projected_bbox
-        
-        # Create side-by-side visualization with feature matches
-        sidebyside_vis = create_sidebyside_visualization(
-            vis_keyframe_frame,
-            current_frame,
-            vis_keyframe_bbox,
-            projected_bbox,
-            vis_keyframe_keypoints,
-            current_keypoints,
-            matches,
-            inlier_mask
-        )
-        
-        # Create current frame visualization with projected bbox only
-        bbox_only_vis = draw_bbox(current_frame, projected_bbox, color=(0, 255, 0), thickness=2)
-        
-        # Add info panels to both visualizations
-        text_lines = [
-            f"Frame ID: {frame_idx}",
-            f"Keyframe ID: {used_keyframe_idx}",
-            f"Inliers: {num_inliers}",
-            f"Outliers: {num_outliers}"
-        ]
-        
-        sidebyside_vis = draw_info_panel(sidebyside_vis, text_lines, is_rgb=True)
-        bbox_only_vis = draw_info_panel(bbox_only_vis, text_lines, is_rgb=True)
-        
-        # Save images
-        matches_filename = os.path.join(args.output_dir, f'frame_{frame_idx:05d}_matches.png')
-        projected_filename = os.path.join(args.output_dir, f'frame_{frame_idx:05d}_projected.png')
-        
-        # Convert RGB to BGR for saving
-        sidebyside_bgr = cv2.cvtColor(sidebyside_vis, cv2.COLOR_RGB2BGR)
-        bbox_only_bgr = cv2.cvtColor(bbox_only_vis, cv2.COLOR_RGB2BGR)
-        
-        cv2.imwrite(matches_filename, sidebyside_bgr)
-        cv2.imwrite(projected_filename, bbox_only_bgr)
+        # Log projection results
+        print(f'Frame {frame_idx}: matched to keyframe {used_keyframe_idx}, '
+              f'inliers={num_inliers}, outliers={num_outliers}, '
+              f'projected bbox={projected_bbox}')
     
     print(f'Done! Processed {len(frames_to_process)} frames.')
     print(f'Results saved to {args.output_dir}')
-    
-    # Create video from projected images (default: enabled, use --no_video to disable)
-    if not args.no_video:
-        print('Creating video from projected images...')
-        projected_pattern = os.path.join(args.output_dir, 'frame_*_projected.png')
-        projected_files = glob.glob(projected_pattern)
-        
-        # Sort by frame number (extract number from filename)
-        def get_frame_number(filename):
-            basename = os.path.basename(filename)
-            # Extract number from 'frame_XXXXX_projected.png'
-            try:
-                # Split by '_' gives ['frame', 'XXXXX', 'projected.png']
-                parts = basename.split('_')
-                if len(parts) >= 2:
-                    return int(parts[1])
-                return 0
-            except (IndexError, ValueError):
-                return 0
-        
-        projected_files.sort(key=get_frame_number)
-        
-        print(f'Found {len(projected_files)} projected images to include in video')
-        
-        if not projected_files:
-            print('Warning: No projected images found to create video.')
-        else:
-            # Load first image to get dimensions
-            first_img = cv2.imread(projected_files[0])
-            if first_img is None:
-                print('Warning: Failed to load first projected image.')
-            else:
-                height, width = first_img.shape[:2]
-                
-                # Create video writer
-                video_path = os.path.join(args.output_dir, 'projected_bbox_video.mp4')
-                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-                out = cv2.VideoWriter(video_path, fourcc, args.fps, (width, height))
-                
-                if not out.isOpened():
-                    print(f'Warning: Failed to open video writer for {video_path}.')
-                else:
-                    # Write all frames
-                    for projected_file in tqdm(projected_files, desc="Writing video frames"):
-                        frame = cv2.imread(projected_file)
-                        if frame is not None:
-                            # Resize if dimensions don't match (shouldn't happen, but safety check)
-                            if frame.shape[:2] != (height, width):
-                                frame = cv2.resize(frame, (width, height))
-                            out.write(frame)
-                    
-                    out.release()
-                    print(f'Video saved to {video_path} with {len(projected_files)} frames at {args.fps} fps')
 
 
 if __name__ == '__main__':
