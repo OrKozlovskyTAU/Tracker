@@ -9,7 +9,7 @@ from matplotlib.colors import hsv_to_rgb
 from matplotlib.patches import Rectangle
 import numpy as np
 from tqdm import tqdm
-from typing import Optional, List
+from typing import Optional, List, Tuple
 
 
 def draw_info_panel(
@@ -664,4 +664,132 @@ def visualize_bbox_projection(
     
     return np.array(output_frames, dtype=np.uint8)
 
+
+def draw_bbox(image: np.ndarray, bbox: np.ndarray, color: Tuple[int, int, int] = (0, 255, 0), 
+              thickness: int = 2) -> np.ndarray:
+    """Draw a bounding box on an image.
+    
+    Args:
+        image: Image array [H, W, 3], RGB format
+        bbox: Bounding box in xyxy format [x1, y1, x2, y2] or corners [4, 2]
+        color: BGR color tuple
+        thickness: Line thickness
+        
+    Returns:
+        Image with bbox drawn
+    """
+    vis_image = image.copy()
+    
+    # Convert RGB to BGR for OpenCV
+    vis_image_bgr = cv2.cvtColor(vis_image, cv2.COLOR_RGB2BGR)
+    
+    if bbox.shape == (4, 2):
+        # Projected bbox (quadrilateral)
+        corners = bbox.astype(np.int32)
+        cv2.polylines(vis_image_bgr, [corners], isClosed=True, color=color, thickness=thickness)
+    else:
+        # Regular bbox (rectangle)
+        x1, y1, x2, y2 = bbox.astype(int)
+        cv2.rectangle(vis_image_bgr, (x1, y1), (x2, y2), color, thickness)
+    
+    # Convert back to RGB
+    return cv2.cvtColor(vis_image_bgr, cv2.COLOR_BGR2RGB)
+
+
+def create_sidebyside_visualization(
+    first_frame: np.ndarray,
+    current_frame: np.ndarray,
+    first_bbox: np.ndarray,
+    projected_bbox: np.ndarray,
+    first_keypoints: List,
+    current_keypoints: List,
+    matches: List,
+    inlier_mask: np.ndarray
+) -> np.ndarray:
+    """Create side-by-side visualization with feature matches.
+    
+    Args:
+        first_frame: First frame [H, W, 3], RGB
+        current_frame: Current frame [H, W, 3], RGB
+        first_bbox: Bbox in first frame [x1, y1, x2, y2]
+        projected_bbox: Projected bbox in current frame [4, 2]
+        first_keypoints: Keypoints from first frame
+        current_keypoints: Keypoints from current frame
+        matches: List of cv2.DMatch objects
+        inlier_mask: Boolean mask indicating inliers [len(matches)]
+        
+    Returns:
+        Side-by-side visualization [H, 2*W, 3], RGB
+    """
+    # Ensure both frames have the same height
+    h1, w1 = first_frame.shape[:2]
+    h2, w2 = current_frame.shape[:2]
+    
+    target_height = max(h1, h2)
+    
+    # Compute scale factors
+    scale1 = target_height / h1 if h1 != target_height else 1.0
+    scale2 = target_height / h2 if h2 != target_height else 1.0
+    
+    # Resize frames to same height if needed
+    if scale1 != 1.0:
+        new_w1 = int(w1 * scale1)
+        first_frame = cv2.resize(first_frame, (new_w1, target_height))
+        # Adjust bbox coordinates
+        first_bbox = (first_bbox * scale1).astype(np.float32)
+    else:
+        new_w1 = w1
+    
+    if scale2 != 1.0:
+        new_w2 = int(w2 * scale2)
+        current_frame = cv2.resize(current_frame, (new_w2, target_height))
+        # Adjust projected bbox coordinates
+        projected_bbox = (projected_bbox * scale2).astype(np.float32)
+    else:
+        new_w2 = w2
+    
+    # Draw bboxes
+    first_frame_vis = draw_bbox(first_frame, first_bbox, color=(0, 255, 0), thickness=2)
+    current_frame_vis = draw_bbox(current_frame, projected_bbox, color=(0, 255, 0), thickness=2)
+    
+    # Convert to BGR for OpenCV drawing
+    first_frame_bgr = cv2.cvtColor(first_frame_vis, cv2.COLOR_RGB2BGR)
+    current_frame_bgr = cv2.cvtColor(current_frame_vis, cv2.COLOR_RGB2BGR)
+    
+    # Draw keypoints and matches
+    inlier_color = (0, 255, 0)  # Green in BGR for inliers
+    outlier_color = (0, 0, 255)  # Red in BGR for outliers
+    keypoint_color = (0, 0, 255)  # Red in BGR
+    
+    # Draw keypoints on first frame (adjust coordinates by scale1)
+    for kp in first_keypoints:
+        x, y = int(kp.pt[0] * scale1), int(kp.pt[1] * scale1)
+        cv2.circle(first_frame_bgr, (x, y), 3, keypoint_color, -1)
+    
+    # Draw keypoints on current frame (adjust coordinates by scale2)
+    for kp in current_keypoints:
+        x, y = int(kp.pt[0] * scale2), int(kp.pt[1] * scale2)
+        cv2.circle(current_frame_bgr, (x, y), 3, keypoint_color, -1)
+    
+    # Combine frames side by side first
+    combined = np.hstack([first_frame_bgr, current_frame_bgr])
+    
+    # Draw match lines connecting keypoints across both images
+    # Use green for inliers, red for outliers
+    for i, match in enumerate(matches):
+        pt1 = first_keypoints[match.queryIdx].pt
+        pt2 = current_keypoints[match.trainIdx].pt
+        x1, y1 = int(pt1[0] * scale1), int(pt1[1] * scale1)
+        x2, y2 = int(pt2[0] * scale2), int(pt2[1] * scale2)
+        # Draw line from keypoint in first frame to keypoint in current frame
+        # x2 needs to be offset by the width of the first frame
+        # Use green for inliers, red for outliers
+        if i < len(inlier_mask) and inlier_mask[i]:
+            color = inlier_color  # Green for inliers
+        else:
+            color = outlier_color  # Red for outliers
+        cv2.line(combined, (x1, y1), (new_w1 + x2, y2), color, 1)
+    
+    # Convert back to RGB
+    return cv2.cvtColor(combined, cv2.COLOR_BGR2RGB)
 

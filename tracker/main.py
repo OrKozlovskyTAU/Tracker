@@ -42,7 +42,13 @@ def parse_args():
         '--min_features_threshold',
         type=int,
         default=30,
-        help='Minimum number of features before creating new keyframe (default: 30)'
+        help='Minimum number of features before creating new keyframe (default: 30). Used only if --keyframe_interval is not set.'
+    )
+    parser.add_argument(
+        '--keyframe_interval',
+        type=int,
+        default=None,
+        help='Create keyframes at regular intervals (every Nth frame). If set, overrides threshold-based keyframe creation. (default: None)'
     )
     parser.add_argument(
         '--sift_nfeatures',
@@ -67,6 +73,41 @@ def parse_args():
         type=float,
         default=1.6,
         help='SIFT Gaussian sigma for initial octave (default: 1.6)'
+    )
+    parser.add_argument(
+        '--sift_ratio_threshold',
+        type=float,
+        default=0.75,
+        help='Ratio threshold for Lowe\'s ratio test in feature matching (default: 0.75)'
+    )
+    parser.add_argument(
+        '--use_affine',
+        action='store_true',
+        help='Use affine transformation instead of full homography (default: False, uses homography)'
+    )
+    parser.add_argument(
+        '--homography_ransac_threshold',
+        type=float,
+        default=5.0,
+        help='RANSAC reprojection threshold for homography computation (default: 5.0)'
+    )
+    parser.add_argument(
+        '--homography_confidence',
+        type=float,
+        default=0.99,
+        help='Confidence level for RANSAC homography computation (default: 0.99)'
+    )
+    parser.add_argument(
+        '--homography_max_iters',
+        type=int,
+        default=2000,
+        help='Maximum number of RANSAC iterations for homography computation (default: 2000)'
+    )
+    parser.add_argument(
+        '--min_inliers',
+        type=int,
+        default=30,
+        help='Minimum number of inliers required for successful match (default: 30)'
     )
     parser.add_argument(
         '--fps',
@@ -198,7 +239,14 @@ def main():
         sift_nfeatures=args.sift_nfeatures,
         sift_contrast_threshold=args.sift_contrast_threshold,
         sift_edge_threshold=args.sift_edge_threshold,
-        sift_sigma=args.sift_sigma
+        sift_sigma=args.sift_sigma,
+        sift_ratio_threshold=args.sift_ratio_threshold,
+        use_affine=args.use_affine,
+        homography_ransac_threshold=args.homography_ransac_threshold,
+        homography_confidence=args.homography_confidence,
+        homography_max_iters=args.homography_max_iters,
+        min_inliers=args.min_inliers,
+        keyframe_interval=args.keyframe_interval
     )
     
     # Initialize with first frame

@@ -19,9 +19,10 @@ if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
 from tracker.sift_features import SIFTFeatureExtractor
-from tracker.utils import compute_homography, compute_affine
+from tracker.utils import compute_homography, compute_affine, filter_keypoints_by_bbox, project_bbox_corners
 from tracker.yolo_tracker import YOLOTracker, xywh_to_xyxy
-from tracker.visualization import draw_info_panel
+from tracker.visualization import draw_info_panel, draw_bbox, create_sidebyside_visualization
+from tracker.keyframes import Keyframe, try_match_to_keyframe
 
 
 def parse_args():
@@ -164,292 +165,6 @@ def load_image(image_path: str) -> np.ndarray:
     return np.array(img, dtype=np.uint8)
 
 
-def filter_keypoints_by_bbox(keypoints: List, descriptors: np.ndarray, bbox: np.ndarray) -> Tuple[List, np.ndarray]:
-    """Filter keypoints and descriptors to only those inside the bbox.
-    
-    Args:
-        keypoints: List of cv2.KeyPoint objects
-        descriptors: Descriptor array [N, 128]
-        bbox: Bounding box in xyxy format [x1, y1, x2, y2]
-        
-    Returns:
-        Tuple of (filtered_keypoints, filtered_descriptors)
-    """
-    x1, y1, x2, y2 = bbox
-    
-    filtered_keypoints = []
-    filtered_indices = []
-    
-    for i, kp in enumerate(keypoints):
-        x, y = kp.pt
-        if x1 <= x <= x2 and y1 <= y <= y2:
-            filtered_keypoints.append(kp)
-            filtered_indices.append(i)
-    
-    if len(filtered_indices) == 0:
-        return [], None
-    
-    filtered_descriptors = descriptors[filtered_indices]
-    
-    return filtered_keypoints, filtered_descriptors
-
-
-def project_bbox_corners(bbox: np.ndarray, transform: np.ndarray) -> np.ndarray:
-    """Project bbox corners from first frame to current frame using transformation.
-    
-    Args:
-        bbox: Bounding box in xyxy format [x1, y1, x2, y2]
-        transform: Transformation matrix [3, 3] (homography) or [2, 3] (affine)
-        
-    Returns:
-        Projected corners as [4, 2] array (x, y coordinates)
-    """
-    x1, y1, x2, y2 = bbox
-    
-    # Define 4 corners of the bbox
-    corners = np.array([
-        [x1, y1, 1],  # top-left
-        [x2, y1, 1],  # top-right
-        [x2, y2, 1],  # bottom-right
-        [x1, y2, 1]   # bottom-left
-    ], dtype=np.float32)
-    
-    # Handle both homography (3x3) and affine (2x3) transformations
-    if transform.shape == (2, 3):
-        # Affine transformation: convert to 3x3 by appending [0, 0, 1]
-        transform_3x3 = np.vstack([transform, [0, 0, 1]])
-    elif transform.shape == (3, 3):
-        # Homography transformation
-        transform_3x3 = transform
-    else:
-        raise ValueError(f"Unsupported transformation matrix shape: {transform.shape}")
-    
-    # Transform corners using transformation matrix
-    projected_corners = (transform_3x3 @ corners.T).T
-    
-    # Convert from homogeneous coordinates
-    projected_corners = projected_corners[:, :2] / projected_corners[:, 2:3]
-    
-    return projected_corners.astype(np.float32)
-
-
-def draw_bbox(image: np.ndarray, bbox: np.ndarray, color: Tuple[int, int, int] = (0, 255, 0), 
-              thickness: int = 2) -> np.ndarray:
-    """Draw a bounding box on an image.
-    
-    Args:
-        image: Image array [H, W, 3], RGB format
-        bbox: Bounding box in xyxy format [x1, y1, x2, y2] or corners [4, 2]
-        color: BGR color tuple
-        thickness: Line thickness
-        
-    Returns:
-        Image with bbox drawn
-    """
-    vis_image = image.copy()
-    
-    # Convert RGB to BGR for OpenCV
-    vis_image_bgr = cv2.cvtColor(vis_image, cv2.COLOR_RGB2BGR)
-    
-    if bbox.shape == (4, 2):
-        # Projected bbox (quadrilateral)
-        corners = bbox.astype(np.int32)
-        cv2.polylines(vis_image_bgr, [corners], isClosed=True, color=color, thickness=thickness)
-    else:
-        # Regular bbox (rectangle)
-        x1, y1, x2, y2 = bbox.astype(int)
-        cv2.rectangle(vis_image_bgr, (x1, y1), (x2, y2), color, thickness)
-    
-    # Convert back to RGB
-    return cv2.cvtColor(vis_image_bgr, cv2.COLOR_BGR2RGB)
-
-
-def create_sidebyside_visualization(
-    first_frame: np.ndarray,
-    current_frame: np.ndarray,
-    first_bbox: np.ndarray,
-    projected_bbox: np.ndarray,
-    first_keypoints: List,
-    current_keypoints: List,
-    matches: List,
-    inlier_mask: np.ndarray
-) -> np.ndarray:
-    """Create side-by-side visualization with feature matches.
-    
-    Args:
-        first_frame: First frame [H, W, 3], RGB
-        current_frame: Current frame [H, W, 3], RGB
-        first_bbox: Bbox in first frame [x1, y1, x2, y2]
-        projected_bbox: Projected bbox in current frame [4, 2]
-        first_keypoints: Keypoints from first frame
-        current_keypoints: Keypoints from current frame
-        matches: List of cv2.DMatch objects
-        inlier_mask: Boolean mask indicating inliers [len(matches)]
-        
-    Returns:
-        Side-by-side visualization [H, 2*W, 3], RGB
-    """
-    # Ensure both frames have the same height
-    h1, w1 = first_frame.shape[:2]
-    h2, w2 = current_frame.shape[:2]
-    
-    target_height = max(h1, h2)
-    
-    # Compute scale factors
-    scale1 = target_height / h1 if h1 != target_height else 1.0
-    scale2 = target_height / h2 if h2 != target_height else 1.0
-    
-    # Resize frames to same height if needed
-    if scale1 != 1.0:
-        new_w1 = int(w1 * scale1)
-        first_frame = cv2.resize(first_frame, (new_w1, target_height))
-        # Adjust bbox coordinates
-        first_bbox = (first_bbox * scale1).astype(np.float32)
-    else:
-        new_w1 = w1
-    
-    if scale2 != 1.0:
-        new_w2 = int(w2 * scale2)
-        current_frame = cv2.resize(current_frame, (new_w2, target_height))
-        # Adjust projected bbox coordinates
-        projected_bbox = (projected_bbox * scale2).astype(np.float32)
-    else:
-        new_w2 = w2
-    
-    # Draw bboxes
-    first_frame_vis = draw_bbox(first_frame, first_bbox, color=(0, 255, 0), thickness=2)
-    current_frame_vis = draw_bbox(current_frame, projected_bbox, color=(0, 255, 0), thickness=2)
-    
-    # Convert to BGR for OpenCV drawing
-    first_frame_bgr = cv2.cvtColor(first_frame_vis, cv2.COLOR_RGB2BGR)
-    current_frame_bgr = cv2.cvtColor(current_frame_vis, cv2.COLOR_RGB2BGR)
-    
-    # Draw keypoints and matches
-    inlier_color = (0, 255, 0)  # Green in BGR for inliers
-    outlier_color = (0, 0, 255)  # Red in BGR for outliers
-    keypoint_color = (0, 0, 255)  # Red in BGR
-    
-    # Draw keypoints on first frame (adjust coordinates by scale1)
-    for kp in first_keypoints:
-        x, y = int(kp.pt[0] * scale1), int(kp.pt[1] * scale1)
-        cv2.circle(first_frame_bgr, (x, y), 3, keypoint_color, -1)
-    
-    # Draw keypoints on current frame (adjust coordinates by scale2)
-    for kp in current_keypoints:
-        x, y = int(kp.pt[0] * scale2), int(kp.pt[1] * scale2)
-        cv2.circle(current_frame_bgr, (x, y), 3, keypoint_color, -1)
-    
-    # Combine frames side by side first
-    combined = np.hstack([first_frame_bgr, current_frame_bgr])
-    
-    # Draw match lines connecting keypoints across both images
-    # Use green for inliers, red for outliers
-    for i, match in enumerate(matches):
-        pt1 = first_keypoints[match.queryIdx].pt
-        pt2 = current_keypoints[match.trainIdx].pt
-        x1, y1 = int(pt1[0] * scale1), int(pt1[1] * scale1)
-        x2, y2 = int(pt2[0] * scale2), int(pt2[1] * scale2)
-        # Draw line from keypoint in first frame to keypoint in current frame
-        # x2 needs to be offset by the width of the first frame
-        # Use green for inliers, red for outliers
-        if i < len(inlier_mask) and inlier_mask[i]:
-            color = inlier_color  # Green for inliers
-        else:
-            color = outlier_color  # Red for outliers
-        cv2.line(combined, (x1, y1), (new_w1 + x2, y2), color, 1)
-    
-    # Convert back to RGB
-    return cv2.cvtColor(combined, cv2.COLOR_BGR2RGB)
-
-
-@dataclass
-class Keyframe:
-    """Data structure to store keyframe information."""
-    frame_idx: int
-    keypoints: List
-    descriptors: np.ndarray
-    bbox: np.ndarray
-    homography_to_first: np.ndarray  # Homography from this keyframe to first frame
-    projected_bbox: np.ndarray  # Bbox from first frame projected to this keyframe
-
-
-def try_match_to_keyframe(
-    current_keypoints: List,
-    current_descriptors: np.ndarray,
-    keyframe: Keyframe,
-    feature_extractor: SIFTFeatureExtractor,
-    args,
-    transform_type_str: str
-) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[List], int]:
-    """Try to match current frame to a keyframe.
-    
-    Args:
-        current_keypoints: Keypoints from current frame
-        current_descriptors: Descriptors from current frame
-        keyframe: Keyframe to match against
-        feature_extractor: SIFT feature extractor
-        args: Command-line arguments
-        transform_type_str: 'homography' or 'affine'
-        
-    Returns:
-        Tuple of (transform, inlier_mask, matches, num_inliers)
-        Returns (None, None, None, 0) if matching fails
-    """
-    # Match features between current frame and keyframe
-    matches = feature_extractor.match_features(
-        keyframe.descriptors,
-        current_descriptors,
-        ratio_threshold=args.sift_ratio_threshold
-    )
-    
-    # Check minimum number of matches required
-    min_matches = 3 if args.use_affine else 4
-    if len(matches) < min_matches:
-        return None, None, None, 0
-    
-    # Extract matched points
-    keyframe_points = np.float32([
-        keyframe.keypoints[m.queryIdx].pt 
-        for m in matches
-    ]).reshape(-1, 2)
-    
-    current_points = np.float32([
-        current_keypoints[m.trainIdx].pt 
-        for m in matches
-    ]).reshape(-1, 2)
-    
-    # Compute transformation from keyframe to current frame
-    # Note: We compute H_keyframe_to_current (not H_current_to_keyframe) 
-    # because we need to chain it properly and then invert for projection
-    if args.use_affine:
-        transform, mask = compute_affine(
-            keyframe_points,
-            current_points,
-            ransac_threshold=args.homography_ransac_threshold,
-            confidence=args.homography_confidence,
-            max_iters=args.homography_max_iters
-        )
-    else:
-        transform, mask = compute_homography(
-            keyframe_points,
-            current_points,
-            ransac_threshold=args.homography_ransac_threshold,
-            confidence=args.homography_confidence,
-            max_iters=args.homography_max_iters
-        )
-    
-    if transform is None:
-        return None, None, None, 0
-    
-    # Convert mask to boolean array (1 = inlier, 0 = outlier)
-    inlier_mask = (mask.ravel() == 1) if len(mask) > 0 else np.zeros(len(matches), dtype=bool)
-    num_inliers = int(inlier_mask.sum())
-    
-    # Check if inliers meet threshold
-    if num_inliers < args.min_inliers:
-        return None, None, None, 0
-    
-    return transform, inlier_mask, matches, num_inliers
 
 
 def main():
@@ -592,7 +307,6 @@ def main():
         num_inliers = 0
         num_outliers = 0
         used_keyframe_idx = 0  # Default to first frame
-        transform_type_str = 'affine' if args.use_affine else 'homography'
         
         # First attempt: Try matching to first frame
         first_frame_keyframe = keyframes[0]
@@ -601,8 +315,12 @@ def main():
             current_descriptors,
             first_frame_keyframe,
             feature_extractor,
-            args,
-            transform_type_str
+            sift_ratio_threshold=args.sift_ratio_threshold,
+            use_affine=args.use_affine,
+            homography_ransac_threshold=args.homography_ransac_threshold,
+            homography_confidence=args.homography_confidence,
+            homography_max_iters=args.homography_max_iters,
+            min_inliers=args.min_inliers
         )
         
         if transform_to_keyframe is not None and num_inliers_temp >= args.min_inliers:
@@ -624,8 +342,12 @@ def main():
                     current_descriptors,
                     keyframe,
                     feature_extractor,
-                    args,
-                    transform_type_str
+                    sift_ratio_threshold=args.sift_ratio_threshold,
+                    use_affine=args.use_affine,
+                    homography_ransac_threshold=args.homography_ransac_threshold,
+                    homography_confidence=args.homography_confidence,
+                    homography_max_iters=args.homography_max_iters,
+                    min_inliers=args.min_inliers
                 )
                 
                 if transform_to_keyframe is not None and num_inliers_temp >= args.min_inliers:
