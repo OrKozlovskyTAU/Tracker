@@ -4,8 +4,7 @@ import argparse
 import glob
 import os
 import sys
-from typing import List, Tuple, Optional, Dict
-from dataclasses import dataclass
+from typing import List
 
 import cv2
 import numpy as np
@@ -18,10 +17,9 @@ _repo_root = os.path.dirname(_script_dir)
 if _repo_root not in sys.path:
     sys.path.insert(0, _repo_root)
 
-from tracker.sift_features import SIFTFeatureExtractor
-from tracker.utils import compute_homography, compute_affine, filter_keypoints_by_bbox, project_bbox_corners
-from tracker.yolo_tracker import YOLOTracker, xywh_to_xyxy
-from tracker.keyframes import Keyframe, try_match_to_keyframe
+from tracker import Tracker
+from tracker.utils import project_bbox_corners
+from tracker.visualization import visualize_bbox_projection, save_video, draw_bbox, create_sidebyside_with_info
 
 
 def parse_args():
@@ -112,6 +110,28 @@ def parse_args():
         default=30,
         help='Minimum number of inliers required for successful match (default: 10)'
     )
+    parser.add_argument(
+        '--fps',
+        type=float,
+        default=10.0,
+        help='Frames per second for output video (default: 10.0)'
+    )
+    parser.add_argument(
+        '--save_projection',
+        action='store_true',
+        help='Save bbox projection images with info panel (default: False)'
+    )
+    parser.add_argument(
+        '--save_sidebyside',
+        action='store_true',
+        help='Save side-by-side visualization images with info panel (default: False)'
+    )
+    parser.add_argument(
+        '--save_video',
+        action='store_true',
+        default=True,
+        help='Save video from projection frames (default: True)'
+    )
     return parser.parse_args()
 
 
@@ -153,8 +173,6 @@ def load_image(image_path: str) -> np.ndarray:
     return np.array(img, dtype=np.uint8)
 
 
-
-
 def main():
     """Main function."""
     args = parse_args()
@@ -173,13 +191,9 @@ def main():
         print('No images found. Exiting.')
         return
     
-    # Initialize YOLO tracker
-    print(f'Initializing YOLO tracker with model: {args.yolo_model}')
-    yolo_tracker = YOLOTracker(args.yolo_model)
-    
-    # Initialize SIFT feature extractor
-    print(f'Initializing SIFT feature extractor with parameters:')
-    print(f'  nfeatures={args.sift_nfeatures}, contrast_threshold={args.sift_contrast_threshold},')
+    # Initialize tracker with all parameters
+    print(f'Initializing tracker with model: {args.yolo_model}')
+    print(f'SIFT parameters: nfeatures={args.sift_nfeatures}, contrast_threshold={args.sift_contrast_threshold},')
     print(f'  edge_threshold={args.sift_edge_threshold}, sigma={args.sift_sigma},')
     print(f'  ratio_threshold={args.sift_ratio_threshold}')
     transform_type = 'affine' if args.use_affine else 'homography'
@@ -187,226 +201,143 @@ def main():
     print(f'  ransac_threshold={args.homography_ransac_threshold},')
     print(f'  confidence={args.homography_confidence},')
     print(f'  max_iters={args.homography_max_iters}')
-    feature_extractor = SIFTFeatureExtractor(
-        nfeatures=args.sift_nfeatures,
-        contrast_threshold=args.sift_contrast_threshold,
-        edge_threshold=args.sift_edge_threshold,
-        sigma=args.sift_sigma
+    
+    tracker = Tracker(
+        yolo_model_path=args.yolo_model,
+        sift_nfeatures=args.sift_nfeatures,
+        sift_contrast_threshold=args.sift_contrast_threshold,
+        sift_edge_threshold=args.sift_edge_threshold,
+        sift_sigma=args.sift_sigma,
+        sift_ratio_threshold=args.sift_ratio_threshold,
+        use_affine=args.use_affine,
+        homography_ransac_threshold=args.homography_ransac_threshold,
+        homography_confidence=args.homography_confidence,
+        homography_max_iters=args.homography_max_iters,
+        min_inliers=args.min_inliers,
+        keyframe_interval=args.n_frames  # Use n_frames for keyframe interval
     )
     
-    # Process first frame
+    # Initialize with first frame
     print('Processing first frame...')
     first_frame = load_image(image_files[0])
     print(f'First frame size: {first_frame.shape[1]}x{first_frame.shape[0]}')
     
-    # Run YOLO detection on first frame
-    results = yolo_tracker.model.predict(first_frame, verbose=False)
-    result = results[0]
-    
-    if result.boxes is None or len(result.boxes) == 0:
-        print('No objects detected in first frame! Exiting.')
+    detection_image_path = os.path.join(args.output_dir, 'detections.jpg')
+    if not tracker.initialize(first_frame, detection_image_path):
+        print('Initialization failed. Exiting.')
         return
     
-    # Automatically select first detected object
-    boxes_xywh = result.boxes.xywh.cpu().numpy()
-    first_bbox = xywh_to_xyxy(boxes_xywh[0])
-    print(f'Selected first detected object with bbox: {first_bbox}')
+    first_bbox = tracker.bboxes[0]
+    print(f'Selected first detected objec')
+    print(f'Initialized tracker with first frame (frame 0)')
     
-    # Extract SIFT features from first frame
-    all_first_keypoints, all_first_descriptors = feature_extractor.detect_and_compute(first_frame)
+    # Process all frames
+    print(f'Processing all {num_frames} frames...')
     
-    if all_first_descriptors is None or len(all_first_keypoints) == 0:
-        print('No SIFT features detected in first frame! Exiting.')
-        return
-    
-    # Filter features to only those inside the bbox
-    first_keypoints, first_descriptors = filter_keypoints_by_bbox(
-        all_first_keypoints, all_first_descriptors, first_bbox
-    )
-    
-    if first_descriptors is None or len(first_keypoints) == 0:
-        print('No SIFT features found inside bbox in first frame! Exiting.')
-        return
-    
-    print(f'Detected {len(all_first_keypoints)} SIFT features in first frame, '
-          f'{len(first_keypoints)} inside bbox')
-    
-    # Initialize keyframes list with first frame
-    # Homography from first frame to itself is identity
-    identity_homography = np.eye(3, dtype=np.float32)
-    # For first frame, projected_bbox is the same as bbox (no projection needed)
-    keyframes: List[Keyframe] = [
-        Keyframe(
-            frame_idx=0,
-            keypoints=first_keypoints,
-            descriptors=first_descriptors,
-            bbox=first_bbox,
-            homography_to_first=identity_homography,
-            projected_bbox=first_bbox.copy()
-        )
-    ]
-    print(f'Initialized keyframes with first frame (frame 0)')
-    
-    # Initialize tracking state
-    current_bbox = first_bbox.copy()
-    track_id = None
-    
-    # Process every Nth frame
-    print(f'Processing every {args.n_frames} frame(s)...')
-    
-    frames_to_process = list(range(0, num_frames, args.n_frames))
-    if 0 not in frames_to_process:
-        frames_to_process.insert(0, 0)  # Always include first frame
-    frames_to_process = sorted(set(frames_to_process))[1:]  # Remove first frame, keep unique
-    
-    for frame_idx in tqdm(frames_to_process, desc="Processing frames"):
+    for frame_idx in tqdm(range(1, num_frames), desc="Processing frames"):
         # Load current frame
         current_frame = load_image(image_files[frame_idx])
         
-        # Track bbox using YOLO
-        current_bbox, track_id = yolo_tracker.track_frame(
-            current_frame, frame_idx, current_bbox, track_id
-        )
-        
-        if current_bbox is None:
-            print(f'Warning: Failed to track bbox in frame {frame_idx}. Skipping.')
+        # Process frame using tracker - it handles YOLO tracking, SIFT matching, and homography computation
+        first_to_current = tracker.track_frame(current_frame, frame_idx)
+        if first_to_current is None:
+            print(f'Warning: Failed to process frame {frame_idx}. Skipping.')
             continue
-        
-        # Extract SIFT features from current frame
-        all_current_keypoints, all_current_descriptors = feature_extractor.detect_and_compute(current_frame)
-        
-        if all_current_descriptors is None or len(all_current_keypoints) == 0:
-            print(f'Warning: No SIFT features detected in frame {frame_idx}. Skipping.')
-            continue
-        
-        # Filter features to only those inside the tracked bbox
-        current_keypoints, current_descriptors = filter_keypoints_by_bbox(
-            all_current_keypoints, all_current_descriptors, current_bbox
-        )
-        
-        if current_descriptors is None or len(current_keypoints) == 0:
-            print(f'Warning: No SIFT features found inside bbox in frame {frame_idx}. Skipping.')
-            continue
-        
-        # Fallback matching logic
-        transform = None
-        inlier_mask = None
-        matches = None
-        num_inliers = 0
-        num_outliers = 0
-        used_keyframe_idx = 0  # Default to first frame
-        
-        # First attempt: Try matching to first frame
-        first_frame_keyframe = keyframes[0]
-        transform_to_keyframe, inlier_mask_temp, matches_temp, num_inliers_temp = try_match_to_keyframe(
-            current_keypoints,
-            current_descriptors,
-            first_frame_keyframe,
-            feature_extractor,
-            sift_ratio_threshold=args.sift_ratio_threshold,
-            use_affine=args.use_affine,
-            homography_ransac_threshold=args.homography_ransac_threshold,
-            homography_confidence=args.homography_confidence,
-            homography_max_iters=args.homography_max_iters,
-            min_inliers=args.min_inliers
-        )
-        
-        if transform_to_keyframe is not None and num_inliers_temp >= args.min_inliers:
-            # Success with first frame
-            # transform_to_keyframe is H_first_to_current (from try_match_to_keyframe)
-            # This is correct for projection, use it directly
-            transform = transform_to_keyframe
-            inlier_mask = inlier_mask_temp
-            matches = matches_temp
-            num_inliers = num_inliers_temp
-            num_outliers = len(matches) - num_inliers
-            used_keyframe_idx = 0
-        else:
-            # Fallback: Try keyframes in reverse order (most recent first)
-            success = False
-            for keyframe in reversed(keyframes[1:]):  # Skip first frame (already tried)
-                transform_to_keyframe, inlier_mask_temp, matches_temp, num_inliers_temp = try_match_to_keyframe(
-                    current_keypoints,
-                    current_descriptors,
-                    keyframe,
-                    feature_extractor,
-                    sift_ratio_threshold=args.sift_ratio_threshold,
-                    use_affine=args.use_affine,
-                    homography_ransac_threshold=args.homography_ransac_threshold,
-                    homography_confidence=args.homography_confidence,
-                    homography_max_iters=args.homography_max_iters,
-                    min_inliers=args.min_inliers
-                )
-                
-                if transform_to_keyframe is not None and num_inliers_temp >= args.min_inliers:
-                    # Success with this keyframe - chain homography to first frame
-                    # transform_to_keyframe maps keyframe_points -> current_points (H_keyframe_to_current)
-                    # keyframe.homography_to_first maps keyframe_points -> first_points (H_keyframe_to_first)
-                    # To get H_first_to_current: 
-                    #   H_first_to_current = H_keyframe_to_current @ inv(H_keyframe_to_first)
-                    #   = H_keyframe_to_current @ H_first_to_keyframe
-                    
-                    # Convert affine 2x3 to 3x3 if needed for matrix multiplication
-                    if transform_to_keyframe.shape == (2, 3):
-                        transform_to_keyframe_3x3 = np.vstack([transform_to_keyframe, [0, 0, 1]])
-                    else:
-                        transform_to_keyframe_3x3 = transform_to_keyframe
-                    
-                    # Invert keyframe_to_first to get first_to_keyframe
-                    keyframe_to_first_3x3 = keyframe.homography_to_first
-                    first_to_keyframe = np.linalg.inv(keyframe_to_first_3x3)
-                    
-                    # Chain homography: first -> keyframe -> current
-                    transform = transform_to_keyframe_3x3 @ first_to_keyframe
-                    inlier_mask = inlier_mask_temp
-                    matches = matches_temp
-                    num_inliers = num_inliers_temp
-                    num_outliers = len(matches) - num_inliers
-                    used_keyframe_idx = keyframe.frame_idx
-                    success = True
-                    break
-            
-            if not success:
-                print(f'Warning: Failed to match frame {frame_idx} to any keyframe. Skipping.')
-                continue
         
         # Project bbox from first frame to current frame
-        projected_bbox = project_bbox_corners(first_bbox, transform)
+        projected_bbox = project_bbox_corners(first_bbox, first_to_current)
         
-        # Create keyframe if this is a keyframe interval frame
-        # Keyframes are created at the same interval as --n_frames
-        if frame_idx % args.n_frames == 0 and frame_idx > 0:
-            # We have transform which is H_first_to_current (used for projection)
-            # We need to store H_current_to_first for keyframe chaining
-            # Ensure transform is 3x3 for inversion
-            if transform.shape == (2, 3):
-                transform_3x3 = np.vstack([transform, [0, 0, 1]])
-            else:
-                transform_3x3 = transform.copy()
-            
-            # Invert to get H_current_to_first
-            current_to_first = np.linalg.inv(transform_3x3)
-            
-            # Store this as a new keyframe
-            new_keyframe = Keyframe(
-                frame_idx=frame_idx,
-                keypoints=current_keypoints.copy(),
-                descriptors=current_descriptors.copy(),
-                bbox=current_bbox.copy(),
-                homography_to_first=current_to_first,
-                projected_bbox=projected_bbox.copy()
-            )
-            keyframes.append(new_keyframe)
-            print(f'Created new keyframe at frame {frame_idx} (total keyframes: {len(keyframes)})')
-        
-        # Log projection results
-        print(f'Frame {frame_idx}: matched to keyframe {used_keyframe_idx}, '
-              f'inliers={num_inliers}, outliers={num_outliers}, '
-              f'projected bbox={projected_bbox}')
+    print(f'Done! Processed {num_frames} frames.')
+    print(f'Created {len(tracker.keyframes)} keyframes')
     
-    print(f'Done! Processed {len(frames_to_process)} frames.')
-    print(f'Results saved to {args.output_dir}')
+    # Load all frames for visualization
+    print('Loading all frames...')
+    all_frames = []
+    for frame_idx in range(num_frames):
+        frame = load_image(image_files[frame_idx])
+        all_frames.append(frame)
+    all_frames = np.array(all_frames, dtype=np.uint8)
+    
+    # Create visualization using visualization module
+    # Get frame_stats from tracker (ensure it's properly sized)
+    frame_stats = tracker.frame_stats
+    # Pad frame_stats if needed to match num_frames
+    while len(frame_stats) < num_frames:
+        # Use last stats or create default
+        if len(frame_stats) > 0:
+            frame_stats.append(frame_stats[-1].copy())
+            frame_stats[-1]['frame_idx'] = len(frame_stats) - 1
+        else:
+            frame_stats.append({
+                'frame_idx': len(frame_stats),
+                'keyframe_idx': 0,
+                'num_inliers': 0,
+                'num_outliers': 0,
+                'matches': [],
+                'inlier_mask': np.array([], dtype=bool),
+                'keyframe_keypoints': [],
+                'current_keypoints': []
+            })
+    
+    # Save bbox projection images with info panel if requested
+    if args.save_projection or args.save_video:
+        print('Creating bbox projection visualization with info panel...')
+        video_frames = visualize_bbox_projection(
+            all_frames,
+            first_bbox,
+            tracker.homographies,
+            bbox_color=(0, 255, 255),  # Cyan in BGR
+            line_thickness=2,
+            frame_stats=frame_stats
+        )
+        
+        if args.save_projection:
+            print('Saving individual projection frame visualizations...')
+            frames_subdir = os.path.join(args.output_dir, 'projection_frames')
+            os.makedirs(frames_subdir, exist_ok=True)
+        
+            for frame_idx in tqdm(range(num_frames), desc="Saving projection frames"):
+                vis_frame = video_frames[frame_idx]
+                frame_filename = os.path.join(frames_subdir, f'frame_{frame_idx:05d}_projection.png')
+                
+                # Convert RGB to BGR for saving with OpenCV
+                vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+                cv2.imwrite(frame_filename, vis_frame_bgr)
+            
+            print(f'Saved {num_frames} projection frame visualizations to {frames_subdir}')
 
+        if args.save_video:
+            print('Creating video from projection frames...')
+            video_path = os.path.join(args.output_dir, 'bbox_projection.mp4')
+            save_video(video_frames, video_path, args.fps)
+            print(f'Video saved to {video_path}')
+
+    # Save side-by-side visualization images with info panel if requested
+    if args.save_sidebyside:
+        print('Creating side-by-side visualization with info panel...')
+        sidebyside_frames = create_sidebyside_with_info(
+            all_frames,
+            tracker.keyframes,
+            frame_stats,
+            first_bbox,
+            tracker.homographies,
+            bbox_color=(0, 255, 255),  # Cyan in BGR
+            line_thickness=2
+        )
+        
+        print('Saving individual side-by-side frame visualizations...')
+        sidebyside_subdir = os.path.join(args.output_dir, 'sidebyside_frames')
+        os.makedirs(sidebyside_subdir, exist_ok=True)
+        
+        for frame_idx in tqdm(range(num_frames), desc="Saving side-by-side frames"):
+            vis_frame = sidebyside_frames[frame_idx]
+            frame_filename = os.path.join(sidebyside_subdir, f'frame_{frame_idx:05d}_sidebyside.png')
+            
+            # Convert RGB to BGR for saving with OpenCV
+            vis_frame_bgr = cv2.cvtColor(vis_frame, cv2.COLOR_RGB2BGR)
+            cv2.imwrite(frame_filename, vis_frame_bgr)
+        
+        print(f'Saved {num_frames} side-by-side frame visualizations to {sidebyside_subdir}')
 
 if __name__ == '__main__':
     main()

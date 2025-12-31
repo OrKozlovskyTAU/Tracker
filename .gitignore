@@ -23,11 +23,15 @@ checkpoints/
 # Output directory
 output/
 
+
 # Output files (generated files)
 output*.mp4
 output*.jpg
 *_tracking.mp4
 *_detections.jpg
+*.mp4
+*.jpg
+*.png
 
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
@@ -50,3 +54,4 @@ env/
 # OS files
 .DS_Store
 Thumbs.db
+
