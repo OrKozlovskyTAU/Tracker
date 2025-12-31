@@ -42,8 +42,8 @@ def parse_args():
     parser.add_argument(
         '--n_frames',
         type=int,
-        default=5,
-        help='Process every Nth frame (default: 5)'
+        default=1,
+        help='Keyframe interval - create a new keyframe every Nth frame (default: 1)'
     )
     parser.add_argument(
         '--yolo_model',
@@ -60,14 +60,14 @@ def parse_args():
     parser.add_argument(
         '--sift_contrast_threshold',
         type=float,
-        default=0.04,
-        help='SIFT contrast threshold - lower values detect more features (default: 0.04)'
+        default=0.02,
+        help='SIFT contrast threshold - lower values detect more features (default: 0.02)'
     )
     parser.add_argument(
         '--sift_edge_threshold',
         type=float,
-        default=10.0,
-        help='SIFT edge threshold - higher values allow more edge-like features (default: 10.0)'
+        default=15.0,
+        help='SIFT edge threshold - higher values allow more edge-like features (default: 15.0)'
     )
     parser.add_argument(
         '--sift_sigma',
@@ -84,8 +84,8 @@ def parse_args():
     parser.add_argument(
         '--homography_ransac_threshold',
         type=float,
-        default=5.0,
-        help='RANSAC reprojection threshold for homography computation (default: 5.0)'
+        default=10.0,
+        help='RANSAC reprojection threshold for homography computation (default: 10.0)'
     )
     parser.add_argument(
         '--homography_confidence',
@@ -96,19 +96,25 @@ def parse_args():
     parser.add_argument(
         '--homography_max_iters',
         type=int,
-        default=2000,
-        help='Maximum number of RANSAC iterations for homography computation (default: 2000)'
+        default=20000,
+        help='Maximum number of RANSAC iterations for homography computation (default: 20000)'
     )
     parser.add_argument(
         '--use_affine',
         action='store_true',
-        help='Use affine transformation instead of full homography (default: False, uses homography)'
+        help='Use affine transformation instead of full homography (default: True, uses affine)'
+    )
+    parser.add_argument(
+        '--use_homography',
+        action='store_false',
+        dest='use_affine',
+        help='Use full homography transformation instead of affine (overrides --use_affine)'
     )
     parser.add_argument(
         '--min_inliers',
         type=int,
-        default=30,
-        help='Minimum number of inliers required for successful match (default: 10)'
+        default=70,
+        help='Minimum number of inliers required for successful match (default: 70)'
     )
     parser.add_argument(
         '--fps',
@@ -176,6 +182,12 @@ def load_image(image_path: str) -> np.ndarray:
 def main():
     """Main function."""
     args = parse_args()
+    
+    # Set default for use_affine to True (default behavior)
+    # --use_homography sets it to False, --use_affine sets it to True
+    # If neither is provided, default to True
+    if '--use_homography' not in sys.argv and '--use_affine' not in sys.argv:
+        args.use_affine = True
     
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)

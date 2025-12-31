@@ -381,69 +381,9 @@ def visualize_bbox_projection(
             # homographies[frame_idx] is first_to_current, so use directly (no inversion needed)
             if frame_idx < len(homographies) and homographies[frame_idx] is not None:
                 try:
-                    # #region agent log
-                    import json
-                    log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-                    with open(log_path, 'a') as f:
-                        homography_shape = None
-                        if hasattr(homographies[frame_idx], 'shape'):
-                            homography_shape = list(homographies[frame_idx].shape)
-                        # Convert numpy array to list with native Python types
-                        first_bbox_list = [float(x) for x in first_bbox] if hasattr(first_bbox, '__iter__') and not isinstance(first_bbox, str) else str(first_bbox)
-                        f.write(json.dumps({
-                            'sessionId': 'debug-session',
-                            'runId': 'run1',
-                            'hypothesisId': 'A',
-                            'location': 'visualization.py:387',
-                            'message': 'Before inversion - homography direction check',
-                            'data': {
-                                'frame_idx': frame_idx,
-                                'homography_shape': homography_shape,
-                                'first_bbox': first_bbox_list
-                            },
-                            'timestamp': int(__import__('time').time() * 1000)
-                        }) + '\n')
-                    # #endregion
                     # Homographies are stored as first_to_current (from first frame to current frame)
                     # So we can use them directly to project from first frame to current frame
-                    # #region agent log
-                    with open(log_path, 'a') as f:
-                        f.write(json.dumps({
-                            'sessionId': 'debug-session',
-                            'runId': 'post-fix',
-                            'hypothesisId': 'FIX',
-                            'location': 'visualization.py:410',
-                            'message': 'Using homography directly (no inversion)',
-                            'data': {
-                                'frame_idx': frame_idx,
-                                'using_inverse': False,
-                                'homography_direction': 'first_to_current'
-                            },
-                            'timestamp': int(__import__('time').time() * 1000)
-                        }) + '\n')
-                    # #endregion
-                    
-                    # Project bbox corners directly (homography is first_to_current, so use directly)
                     projected_corners = project_bbox_with_homography(first_bbox, homographies[frame_idx])
-                    # #region agent log
-                    with open(log_path, 'a') as f:
-                        # Convert numpy types to native Python types for JSON serialization
-                        projected_corners_list = projected_corners.tolist() if hasattr(projected_corners, 'tolist') else str(projected_corners)
-                        first_bbox_center = [float((first_bbox[0] + first_bbox[2]) / 2), float((first_bbox[1] + first_bbox[3]) / 2)]
-                        f.write(json.dumps({
-                            'sessionId': 'debug-session',
-                            'runId': 'post-fix',
-                            'hypothesisId': 'FIX',
-                            'location': 'visualization.py:430',
-                            'message': 'After projection with direct homography',
-                            'data': {
-                                'frame_idx': frame_idx,
-                                'projected_corners': projected_corners_list,
-                                'first_bbox_center': first_bbox_center
-                            },
-                            'timestamp': int(__import__('time').time() * 1000)
-                        }) + '\n')
-                    # #endregion
                     
                     # Clip corners to image bounds
                     projected_corners[:, 0] = np.clip(projected_corners[:, 0], 0, width - 1)
@@ -530,34 +470,6 @@ def draw_bbox(image: np.ndarray, bbox: np.ndarray, color: Tuple[int, int, int] =
     return cv2.cvtColor(vis_image_bgr, cv2.COLOR_BGR2RGB)
 
 
-def draw_projected_bbox(image: np.ndarray, projected_bbox: np.ndarray, 
-                        color: Tuple[int, int, int] = (0, 255, 0), 
-                        thickness: int = 2) -> np.ndarray:
-    """Draw a projected bounding box (quadrilateral) on an image.
-    
-    Args:
-        image: Image array [H, W, 3], RGB format
-        projected_bbox: Projected bbox corners [4, 2] as (x, y) coordinates
-        color: BGR color tuple
-        thickness: Line thickness
-        
-    Returns:
-        Image with projected bbox drawn
-    """
-    return draw_bbox(image, projected_bbox, color, thickness)
-
-
-def save_tracks_video(video_frames: np.ndarray, output_path: str, fps: float = 30.0) -> None:
-    """Save visualized tracks to video file.
-    
-    Args:
-        video_frames: Video frames [num_frames, height, width, 3], uint8 [0, 255]
-        output_path: Output video file path (e.g., 'output.mp4')
-        fps: Frames per second for output video
-    """
-    save_video(video_frames, output_path, fps)
-
-
 def create_sidebyside_visualization(
     first_frame: np.ndarray,
     current_frame: np.ndarray,
@@ -638,16 +550,9 @@ def create_sidebyside_visualization(
     
     # Draw match lines connecting keypoints across both images
     # Use green for inliers, red for outliers
-    # #region agent log
-    import json
-    log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-    num_matches_skipped = 0
-    num_matches_drawn = 0
-    # #endregion
     for i, match in enumerate(matches):
         # Check bounds to avoid IndexError
         if match.queryIdx >= len(first_keypoints) or match.trainIdx >= len(current_keypoints):
-            num_matches_skipped += 1
             continue
         pt1 = first_keypoints[match.queryIdx].pt
         pt2 = current_keypoints[match.trainIdx].pt
@@ -661,27 +566,6 @@ def create_sidebyside_visualization(
         else:
             color = outlier_color  # Red for outliers
         cv2.line(combined, (x1, y1), (new_w1 + x2, y2), color, 1)
-        num_matches_drawn += 1
-    # #region agent log
-    with open(log_path, 'a') as f:
-        f.write(json.dumps({
-            'sessionId': 'debug-session',
-            'runId': 'run1',
-            'hypothesisId': 'MATCH',
-            'location': 'visualization.py:656',
-            'message': 'Match line drawing statistics',
-            'data': {
-                'num_matches_total': len(matches),
-                'num_matches_drawn': num_matches_drawn,
-                'num_matches_skipped': num_matches_skipped,
-                'num_first_keypoints': len(first_keypoints),
-                'num_current_keypoints': len(current_keypoints),
-                'first_keypoint_indices_in_matches': [m.queryIdx for m in matches[:10]] if len(matches) > 0 else [],
-                'current_keypoint_indices_in_matches': [m.trainIdx for m in matches[:10]] if len(matches) > 0 else []
-            },
-            'timestamp': int(__import__('time').time() * 1000)
-        }) + '\n')
-    # #endregion
     
     # Convert back to RGB
     return cv2.cvtColor(combined, cv2.COLOR_BGR2RGB)
@@ -759,27 +643,6 @@ def create_sidebyside_with_info(
         current_keypoints = stats.get('current_keypoints', [])
         matches = stats.get('matches', [])
         inlier_mask = stats.get('inlier_mask', np.array([], dtype=bool))
-        # #region agent log
-        import json
-        log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-        with open(log_path, 'a') as f:
-            f.write(json.dumps({
-                'sessionId': 'debug-session',
-                'runId': 'run1',
-                'hypothesisId': 'MATCH',
-                'location': 'visualization.py:733',
-                'message': 'Keypoints and matches from stats',
-                'data': {
-                    'frame_idx': frame_idx,
-                    'keyframe_idx': keyframe_idx,
-                    'num_keyframe_keypoints': len(keyframe_keypoints),
-                    'num_current_keypoints': len(current_keypoints),
-                    'num_matches': len(matches),
-                    'inlier_mask_length': len(inlier_mask)
-                },
-                'timestamp': int(__import__('time').time() * 1000)
-            }) + '\n')
-        # #endregion
         
         # Get bbox in keyframe - use the keyframe's own bbox
         keyframe_bbox = keyframe.bbox

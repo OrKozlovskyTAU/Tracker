@@ -230,30 +230,6 @@ class Tracker:
             homography_max_iters=self.homography_max_iters,
             min_inliers=self.min_inliers
         )
-        # #region agent log
-        import json
-        log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-        with open(log_path, 'a') as f:
-            first_to_current_shape = None
-            if first_to_current is not None and hasattr(first_to_current, 'shape'):
-                first_to_current_shape = list(first_to_current.shape)
-            f.write(json.dumps({
-                'sessionId': 'debug-session',
-                'runId': 'run1',
-                'hypothesisId': 'E',
-                'location': 'tracker.py:221',
-                'message': 'After matching to first frame',
-                'data': {
-                    'frame_idx': frame_idx,
-                    'first_to_current_shape': first_to_current_shape,
-                    'first_to_current_is_none': first_to_current is None,
-                    'num_inliers': num_inliers_kf,
-                    'direction_interpretation': 'first_to_current (from first frame to current frame)'
-                },
-                'timestamp': int(__import__('time').time() * 1000)
-            }) + '\n')
-        # #endregion
-        
         success = first_to_current is not None and num_inliers_kf >= self.min_inliers
         if success and first_to_current.shape == (2, 3):
             first_to_current = np.vstack([first_to_current, [0, 0, 1]])
@@ -282,28 +258,6 @@ class Tracker:
                 first_to_current = keyframe_to_current @ keyframe.homography_from_first
         
         if success:
-            # #region agent log
-            import json
-            log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-            with open(log_path, 'a') as f:
-                homography_shape = None
-                if hasattr(first_to_current, 'shape'):
-                    homography_shape = list(first_to_current.shape)
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run1',
-                    'hypothesisId': 'C',
-                    'location': 'tracker.py:262',
-                    'message': 'Storing homography - direction check',
-                    'data': {
-                        'frame_idx': frame_idx,
-                        'homography_shape': homography_shape,
-                        'homography_direction': 'first_to_current',
-                        'keyframe_idx': keyframe.frame_idx
-                    },
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-            # #endregion
             self.homographies.append(first_to_current)
             self.frame_stats.append({
                 'frame_idx': frame_idx,

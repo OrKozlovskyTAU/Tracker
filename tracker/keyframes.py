@@ -75,26 +75,6 @@ def try_match_to_keyframe(
     # Compute transformation from keyframe to current frame
     # Note: We compute H_keyframe_to_current (not H_current_to_keyframe) 
     # because we need to chain it properly and then invert for projection
-    # #region agent log
-    import json
-    log_path = '/home/dcor/orkozlovsky/repos/Tracker/.cursor/debug.log'
-    with open(log_path, 'a') as f:
-        f.write(json.dumps({
-            'sessionId': 'debug-session',
-            'runId': 'run1',
-            'hypothesisId': 'D',
-            'location': 'keyframes.py:75',
-            'message': 'Computing homography - direction check',
-            'data': {
-                'src': 'keyframe_points',
-                'dst': 'current_points',
-                'direction': 'keyframe_to_current',
-                'num_keyframe_points': len(keyframe_points),
-                'num_current_points': len(current_points)
-            },
-            'timestamp': int(__import__('time').time() * 1000)
-        }) + '\n')
-    # #endregion
     if use_affine:
         transform, mask = compute_affine(
             keyframe_points,
@@ -111,24 +91,6 @@ def try_match_to_keyframe(
             confidence=homography_confidence,
             max_iters=homography_max_iters
         )
-    # #region agent log
-    with open(log_path, 'a') as f:
-        transform_shape = None
-        if transform is not None and hasattr(transform, 'shape'):
-            transform_shape = list(transform.shape)
-        f.write(json.dumps({
-            'sessionId': 'debug-session',
-            'runId': 'run1',
-            'hypothesisId': 'D',
-            'location': 'keyframes.py:95',
-            'message': 'After computing homography',
-            'data': {
-                'transform_shape': transform_shape,
-                'transform_is_none': transform is None
-            },
-            'timestamp': int(__import__('time').time() * 1000)
-        }) + '\n')
-    # #endregion
     
     if transform is None:
         return None, None, None, 0
